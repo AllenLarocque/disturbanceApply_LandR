@@ -1,0 +1,121 @@
+# A 4 x 4 landscape (the same as disturbanceTable's test helper):
+# pixelGroup 1 on pixels 1-8 (Pinu_con age 60 B 6000, Pice_gla age 30 B 2000),
+# pixelGroup 2 on pixels 9-16 (Pinu_con age 100 B 9000). B is integer, as in
+# LandR's cohortData.
+landscape <- function() {
+  pixelGroupMap <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 400,
+                               ymin = 0, ymax = 400, vals = rep(1:2, each = 8L),
+                               names = "pixelGroup")
+  cohortData <- data.table::data.table(
+    pixelGroup = c(1L, 1L, 2L),
+    ecoregionGroup = factor(rep("1_01", 3L)),
+    speciesCode = c("Pinu_con", "Pice_gla", "Pinu_con"),
+    age = c(60L, 30L, 100L),
+    B = c(6000L, 2000L, 9000L)
+  )
+  list(pixelGroupMap = pixelGroupMap, cohortData = cohortData)
+}
+
+# Planned disturbance rows; any column can be overridden through `...`.
+plannedRows <- function(...) {
+  dt <- data.table::data.table(year = 1L, pixelIndex = 1L, speciesCode = NA_character_,
+    ageMin = NA_integer_, ageMax = NA_integer_, severity = 1, severityBasis = "biomass",
+    type = "clearcut", source = "test", stage = "planned", prescription = NA_character_)
+  args <- list(...)
+  if (length(args)) {
+    n <- max(lengths(args), nrow(dt))
+    dt <- dt[rep(1L, n)]
+    dt[, names(args) := args]
+  }
+  dt
+}
+
+# The folder holding this module repo (the module folder name is the module name).
+moduleParent <- function() {
+  root <- normalizePath(testthat::test_path("..", ".."), mustWork = TRUE)
+  stopifnot(file.exists(file.path(root, "disturbanceApply_LandR.R")))
+  dirname(root)
+}
+
+# simInit() of the module on the landscape. `disturbanceTable = NULL` leaves
+# the module's default (an empty planned table).
+makeSim <- function(disturbanceTable = NULL, params = list(), end = 2) {
+  ls <- landscape()
+  objs <- list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap)
+  if (!is.null(disturbanceTable)) objs$disturbanceTable <- disturbanceTable
+  outDir <- tempfile("dApply_")
+  dir.create(outDir)
+  SpaDES.core::simInit(
+    times = list(start = 1, end = end),
+    modules = "disturbanceApply_LandR",
+    params = list(disturbanceApply_LandR = params,
+                  .globals = list(verbose = FALSE)),
+    paths = list(modulePath = moduleParent(), outputPath = outDir),
+    objects = objs
+  )
+}
+
+tableDir <- function(sim) file.path(SpaDES.core::outputPath(sim), "disturbanceTable")
+
+# A throwaway planner module for chain tests: it reads and creates
+# `disturbanceTable` (so SpaDES keeps the listed init order), creates it in its
+# own init (no .inputObjects) and, each year at priority `planPriority`,
+# appends a clearcut row for the current year on pixel 8 + year.
+writePlannerModule <- function(dir) {
+  mdir <- file.path(dir, "testPlanner")
+  dir.create(mdir, recursive = TRUE, showWarnings = FALSE)
+  writeLines(c(
+    'defineModule(sim, list(',
+    '  name = "testPlanner", description = "test planner", keywords = "test",',
+    '  authors = person("A", "B", role = "aut"), childModules = character(0),',
+    '  version = list(testPlanner = "0.0.1"), timeframe = as.POSIXlt(c(NA, NA)),',
+    '  timeunit = "year", citation = list(), documentation = list(),',
+    '  reqdPkgs = list("data.table"),',
+    '  parameters = bindrows(',
+    '    defineParameter("planPriority", "numeric", 2.5, NA, NA, "priority")),',
+    '  inputObjects = bindrows(',
+    '    expectsInput("disturbanceTable", "data.table", desc = "planned rows")),',
+    '  outputObjects = bindrows(',
+    '    createsOutput("disturbanceTable", "data.table", desc = "planned rows"))',
+    '))',
+    'doEvent.testPlanner <- function(sim, eventTime, eventType) {',
+    '  switch(eventType,',
+    '    init = {',
+    '      sim$disturbanceTable <- disturbanceTable::newDisturbanceTable("planned")',
+    '      sim <- scheduleEvent(sim, start(sim), "testPlanner", "plan", P(sim)$planPriority)',
+    '    },',
+    '    plan = {',
+    '      row <- data.table::data.table(year = as.integer(time(sim)),',
+    '        pixelIndex = 8L + as.integer(time(sim)), speciesCode = NA_character_,',
+    '        ageMin = NA_integer_, ageMax = NA_integer_, severity = 1,',
+    '        severityBasis = "biomass", type = "clearcut", source = "testPlanner",',
+    '        stage = "planned", prescription = NA_character_)',
+    '      sim$disturbanceTable <- data.table::rbindlist(list(sim$disturbanceTable, row))',
+    '      sim <- scheduleEvent(sim, time(sim) + 1, "testPlanner", "plan", P(sim)$planPriority)',
+    '    })',
+    '  invisible(sim)',
+    '}'
+  ), file.path(mdir, "testPlanner.R"))
+  invisible(mdir)
+}
+
+# simInit() of this module (listed first) and the test planner.
+makeChainSim <- function(planPriority = 2.5, end = 2) {
+  mp <- tempfile("dApplyMods_")
+  dir.create(mp)
+  file.symlink(dirname(normalizePath(file.path(moduleParent(), "disturbanceApply_LandR",
+                                               "disturbanceApply_LandR.R"))),
+               file.path(mp, "disturbanceApply_LandR"))
+  writePlannerModule(mp)
+  ls <- landscape()
+  outDir <- tempfile("dApply_")
+  dir.create(outDir)
+  SpaDES.core::simInit(
+    times = list(start = 1, end = end),
+    modules = list("disturbanceApply_LandR", "testPlanner"),
+    params = list(testPlanner = list(planPriority = planPriority),
+                  .globals = list(verbose = FALSE)),
+    paths = list(modulePath = mp, outputPath = outDir),
+    objects = list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap)
+  )
+}
