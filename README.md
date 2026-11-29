@@ -33,7 +33,10 @@ was.
 
 Planned rows for a year that has already been applied (for example written by
 a planner whose event runs after the apply event) are never applied: they are
-written to that year's `planned_<year>.csv` with a warning.
+dropped with a warning and written to the planned file of the year of the apply
+event that drops them (`planned_<current year>.csv`), not to the file of the
+year they were planned for. The warning names their `source` values (a missing
+`source` shows as `<NA>`).
 
 ## The shared table
 
@@ -43,6 +46,11 @@ example a harvest planner) add planned rows to it; this module is the only one
 that applies them and writes applied rows. If no module supplies it (or a module
 that creates it runs after this one), the module starts from an empty planned
 table, so a run without planners changes nothing.
+
+Every row must have `stage` `"planned"`. The module checks this at init and
+before each apply event, and stops with the number of other rows and the first
+of them; nothing is written or changed then. (A row with another stage would
+otherwise be archived as planned and dropped without being applied.)
 
 ## Event priority: before growth
 
@@ -54,6 +62,27 @@ planner events < `applyPriority` < replanting events < 5
 where 5 is `Biomass_core`'s `Dispersal` event (its `mortalityAndGrowth` event
 is 6). Disturbances are therefore applied to the cohorts as they are before
 that year's growth, and the `age` in applied rows is the age before growth.
+
+## Initialisation order
+
+Event priorities order the yearly events; they do not order the modules'
+`init` events, which SpaDES derives from the objects modules expect and create.
+This module expects and creates `cohortData` and `pixelGroupMap`, which makes
+dependency cycles with the LandR modules. Its `loadOrder` metadata puts its
+init after `Biomass_borealDataPrep` and `Biomass_core` (names not in a run are
+ignored).
+
+That metadata cannot fix the order of other modules. With a harvest planner
+that reads `cohortData` and writes `disturbanceTable`, the cycles run through
+the planner and modules such as `Biomass_yieldTables` and `thlbBC`, and SpaDES
+drops the edges that would have put them after `Biomass_borealDataPrep`; their
+inits then run before `cohortData` exists. In such a project set the module
+order explicitly (`simInit(loadOrder =)`, or `loadOrder` in the
+`setupProject()` output): the LandR data preparation modules first, then
+`Biomass_core`, the modules that read its outputs in their init, the planner,
+this module and the replanting module. The
+[harvestIntegration](https://github.com/AllenLarocque/harvestIntegration)
+project's `global.R` is a working example.
 
 ## Use with CBM
 
@@ -85,7 +114,7 @@ cohorts a second time.
 |---|---|---|---|---|
 | `cohortData` | data.table | yes | yes | LandR cohorts (`pixelGroup`, `ecoregionGroup`, `speciesCode`, `age`, `B`, ...). |
 | `pixelGroupMap` | SpatRaster | yes | yes | Pixel groups. |
-| `disturbanceTable` | data.table | yes (default: empty) | yes | Planned rows; applied years removed. |
+| `disturbanceTable` | data.table | yes (default: empty) | yes | Planned rows (stage `"planned"` only); applied years removed. |
 | `appliedDisturbances` | data.table | | yes | This year's applied rows. |
 
 ## Tests
