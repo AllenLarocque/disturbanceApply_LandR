@@ -12,15 +12,18 @@ defineModule(sim, list(
            email = "38874024+AllenLarocque@users.noreply.github.com")
   ),
   childModules = character(0),
-  version = list(disturbanceApply_LandR = "0.0.1"),
+  version = list(disturbanceApply_LandR = "0.0.2"),
   spatialExtent = terra::ext(rep(0, 4)),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
   citation = list("citation.bib"),
   documentation = list("README.md"),
-  loadOrder = list(),
+  # init after the LandR modules that make cohortData and pixelGroupMap: this
+  # module expects and creates both, and those dependency cycles would otherwise
+  # let SpaDES place it anywhere. Modules named here but not in a run are ignored.
+  loadOrder = list(after = c("Biomass_borealDataPrep", "Biomass_core")),
   reqdPkgs = list("data.table", "terra", "SpaDES.core",
-                  "AllenLarocque/disturbanceTable@allen-dev"),
+                  "AllenLarocque/disturbanceTable@a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"),
   parameters = bindrows(
     defineParameter("applyPriority", "numeric", 3, NA, NA,
                     paste("Event priority of the yearly apply event. It must run before",
@@ -61,8 +64,9 @@ defineModule(sim, list(
     expectsInput("disturbanceTable", "data.table",
                  desc = paste("Shared planned disturbance table",
                               "(disturbanceTable::disturbanceTableColumns('planned')),",
-                              "written by planner modules. Defaults to an empty planned",
-                              "table."),
+                              "written by planner modules. Every row must have stage",
+                              "'planned' (the module stops otherwise). Defaults to an",
+                              "empty planned table."),
                  sourceURL = NA)
   ),
   outputObjects = bindrows(
@@ -103,6 +107,7 @@ Init <- function(sim) {
   # NULL when a module that creates the table in its own init runs after this one
   dt <- sim$disturbanceTable
   if (is.null(dt)) dt <- disturbanceTable::newDisturbanceTable("planned")
+  checkPlannedStage(dt)
   sim$disturbanceTable <- disturbanceTable::validateDisturbanceTable(dt, "planned")
   sim$appliedDisturbances <- disturbanceTable::newDisturbanceTable("applied")
   return(invisible(sim))
@@ -113,6 +118,7 @@ ApplyDisturbances <- function(sim) {
   path <- writePathOrDefault(P(sim)$writePath, outputPath(sim))
   dt <- sim$disturbanceTable
   if (is.null(dt)) dt <- disturbanceTable::newDisturbanceTable("planned")
+  checkPlannedStage(dt)
   pgmBefore <- sim$pixelGroupMap
   cdBefore <- sim$cohortData
 

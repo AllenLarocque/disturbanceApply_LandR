@@ -119,3 +119,54 @@ makeChainSim <- function(planPriority = 2.5, end = 2) {
     objects = list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap)
   )
 }
+
+# Stub modules standing in for Biomass_borealDataPrep (creates cohortData and
+# pixelGroupMap) and Biomass_core (expects and creates them), metadata only, to
+# check the init order SpaDES derives from a module's loadOrder metadata.
+writeStubLandRModules <- function(dir) {
+  io <- c("cohortData", "pixelGroupMap")
+  stub <- function(name, expects) {
+    mdir <- file.path(dir, name)
+    dir.create(mdir, recursive = TRUE, showWarnings = FALSE)
+    ins <- if (expects)
+      paste0("expectsInput('", io, "', 'ANY', desc = 'x')", collapse = ", ") else ""
+    outs <- paste0("createsOutput('", io, "', 'ANY', desc = 'x')", collapse = ", ")
+    writeLines(c(
+      "defineModule(sim, list(",
+      sprintf("  name = '%s', description = 'stub', keywords = 'test',", name),
+      "  authors = person('A', 'B', role = 'aut'), childModules = character(0),",
+      sprintf("  version = list(%s = '0.0.1'), timeframe = as.POSIXlt(c(NA, NA)),", name),
+      "  timeunit = 'year', citation = list(), documentation = list(),",
+      "  reqdPkgs = list('data.table'),",
+      "  parameters = rbind(defineParameter('.useCache', 'logical', FALSE, NA, NA, 'x')),",
+      sprintf("  inputObjects = bindrows(%s),", ins),
+      sprintf("  outputObjects = bindrows(%s)", outs),
+      "))",
+      sprintf("doEvent.%s <- function(sim, eventTime, eventType) invisible(sim)", name)
+    ), file.path(mdir, paste0(name, ".R")))
+  }
+  stub("Biomass_borealDataPrep", expects = FALSE)
+  stub("Biomass_core", expects = TRUE)
+  invisible(dir)
+}
+
+# The module order simInit() derives when this module is listed before the
+# two stubs (no .inputObjects and no init are run).
+derivedLoadOrder <- function() {
+  mp <- tempfile("dApplyOrder_")
+  dir.create(mp)
+  file.symlink(dirname(normalizePath(file.path(moduleParent(), "disturbanceApply_LandR",
+                                               "disturbanceApply_LandR.R"))),
+               file.path(mp, "disturbanceApply_LandR"))
+  writeStubLandRModules(mp)
+  ls <- landscape()
+  old <- options(spades.dotInputObjects = FALSE, spades.allowInitDuringSimInit = FALSE)
+  on.exit(options(old), add = TRUE)
+  sim <- SpaDES.core::simInit(
+    times = list(start = 1, end = 1),
+    modules = list("disturbanceApply_LandR", "Biomass_core", "Biomass_borealDataPrep"),
+    params = list(.globals = list(verbose = FALSE)),
+    paths = list(modulePath = mp, outputPath = tempfile("dApply_")),
+    objects = list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap))
+  unlist(SpaDES.core::modules(sim))
+}

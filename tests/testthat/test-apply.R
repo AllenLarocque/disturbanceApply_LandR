@@ -177,3 +177,43 @@ test_that("planned rows for a past year warn and are written to the planned file
   expect_equal(nrow(fread(file.path(tableDir(sim), "applied_1.csv"))), 0L)
   expect_equal(nrow(fread(file.path(tableDir(sim), "applied_2.csv"))), 0L)
 })
+
+test_that("rows whose stage is not 'planned' stop the module, at init and in the apply event", {
+  bad <- plannedRows(pixelIndex = 1:3, stage = c("planned", "applied", "applied"))
+  expect_error(spades(makeSim(bad), debug = FALSE),
+               paste0("disturbanceTable has 2 row\\(s\\) whose stage is not \"planned\".*",
+                      "first: year 1, pixelIndex 2, stage \"applied\", source \"test\""))
+
+  # rows added after init (e.g. by a planner) are checked before anything changes
+  ls <- landscape()
+  sim <- spades(makeSim(end = 1), debug = FALSE)
+  sim$disturbanceTable <- plannedRows(year = 2L, pixelIndex = 9L, stage = NA_character_)
+  end(sim) <- 2
+  expect_error(spades(sim, debug = FALSE),
+               "1 row\\(s\\) whose stage is not \"planned\".*stage NA")
+  expect_false(file.exists(file.path(tableDir(sim), "planned_2.csv")))
+  expect_equal(nrow(sim$disturbanceTable), 1L)
+  expect_equal(sim$cohortData, ls$cohortData)
+})
+
+test_that("the late-rows warning labels a missing source as <NA>", {
+  fn <- makeSim()$.mods$disturbanceApply_LandR$warnLateRows
+  expect_warning(fn(plannedRows(year = 1L, source = c("p1", NA)), 2L),
+                 "\\(source: <NA>, p1\\)")
+})
+
+test_that("loadOrder metadata: init after Biomass_borealDataPrep and Biomass_core", {
+  ord <- derivedLoadOrder()
+  lab <- paste(ord, collapse = " > ")
+  expect_true(match("disturbanceApply_LandR", ord) > match("Biomass_core", ord), label = lab)
+  expect_true(match("disturbanceApply_LandR", ord) > match("Biomass_borealDataPrep", ord),
+              label = lab)
+})
+
+test_that("reqdPkgs pins disturbanceTable by commit with a version floor", {
+  pk <- unlist(SpaDES.core::moduleMetadata(module = "disturbanceApply_LandR",
+                                           path = moduleParent())$reqdPkgs)
+  expect_identical(grep("disturbanceTable", pk, value = TRUE),
+                   paste0("AllenLarocque/disturbanceTable@",
+                          "a38702bde0351b4797d037264fa85957de2a4647 (>= 0.1.0)"))
+})
