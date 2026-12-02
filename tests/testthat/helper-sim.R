@@ -170,3 +170,82 @@ derivedLoadOrder <- function() {
     objects = list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap))
   unlist(SpaDES.core::modules(sim))
 }
+
+# A throwaway fire module for the fire-event tests: each year listed in
+# `burnYears` it writes rstCurrentBurn at priority `burnPriority`, with
+# `burnCells` burned (1) and the other cells `otherValue` (NA as fireSense,
+# 0 as scfm). With `renew = FALSE` it writes the map in the first year only
+# and leaves it unchanged afterwards (a stale map).
+writeFireModule <- function(dir) {
+  mdir <- file.path(dir, "testFire")
+  dir.create(mdir, recursive = TRUE, showWarnings = FALSE)
+  writeLines(c(
+    'defineModule(sim, list(',
+    '  name = "testFire", description = "test fire", keywords = "test",',
+    '  authors = person("A", "B", role = "aut"), childModules = character(0),',
+    '  version = list(testFire = "0.0.1"), timeframe = as.POSIXlt(c(NA, NA)),',
+    '  timeunit = "year", citation = list(), documentation = list(),',
+    '  reqdPkgs = list("terra"),',
+    '  parameters = bindrows(',
+    '    defineParameter("burnPriority", "numeric", 5, NA, NA, "priority"),',
+    '    defineParameter("burnYears", "numeric", 1, NA, NA, "years with fire"),',
+    '    defineParameter("burnCells", "integer", c(2L, 3L, 10L), NA, NA, "cells"),',
+    '    defineParameter("otherValue", "numeric", NA, NA, NA, "value elsewhere"),',
+    '    defineParameter("renew", "logical", TRUE, NA, NA, "write every year")),',
+    '  inputObjects = bindrows(',
+    '    expectsInput("pixelGroupMap", "SpatRaster", desc = "grid")),',
+    '  outputObjects = bindrows(',
+    '    createsOutput("rstCurrentBurn", "SpatRaster", desc = "burn map"))',
+    '))',
+    'doEvent.testFire <- function(sim, eventTime, eventType) {',
+    '  switch(eventType,',
+    '    init = {',
+    '      sim <- scheduleEvent(sim, start(sim), "testFire", "burn", P(sim)$burnPriority)',
+    '    },',
+    '    burn = {',
+    '      if (isTRUE(P(sim)$renew) || time(sim) == start(sim)) {',
+    '        r <- terra::rast(sim$pixelGroupMap, vals = P(sim)$otherValue)',
+    '        if (time(sim) %in% P(sim)$burnYears) r[P(sim)$burnCells] <- 1',
+    '        sim$rstCurrentBurn <- r',
+    '      }',
+    '      sim <- scheduleEvent(sim, time(sim) + 1, "testFire", "burn", P(sim)$burnPriority)',
+    '    })',
+    '  invisible(sim)',
+    '}'
+  ), file.path(mdir, "testFire.R"))
+  invisible(mdir)
+}
+
+# simInit() of this module and the test fire module, with optional planned rows.
+makeFireSim <- function(params = list(), fireParams = list(), disturbanceTable = NULL,
+                        end = 2) {
+  mp <- tempfile("dApplyFire_")
+  dir.create(mp)
+  file.symlink(dirname(normalizePath(file.path(moduleParent(), "disturbanceApply_LandR",
+                                               "disturbanceApply_LandR.R"))),
+               file.path(mp, "disturbanceApply_LandR"))
+  writeFireModule(mp)
+  ls <- landscape()
+  objs <- list(cohortData = ls$cohortData, pixelGroupMap = ls$pixelGroupMap)
+  if (!is.null(disturbanceTable)) objs$disturbanceTable <- disturbanceTable
+  outDir <- tempfile("dApply_")
+  dir.create(outDir)
+  SpaDES.core::simInit(
+    times = list(start = 1, end = end),
+    modules = list("disturbanceApply_LandR", "testFire"),
+    params = list(disturbanceApply_LandR = params, testFire = fireParams,
+                  .globals = list(verbose = FALSE)),
+    paths = list(modulePath = mp, outputPath = outDir),
+    objects = objs
+  )
+}
+
+# Each cell's cohorts (pixelIndex, speciesCode, age, B), whatever the pixel-group numbering.
+cellCohorts <- function(cohortData, pixelGroupMap) {
+  pg <- terra::values(pixelGroupMap, mat = FALSE)
+  cd <- data.table::as.data.table(cohortData)[, c("pixelGroup", "speciesCode", "age", "B")]
+  out <- cd[data.table::data.table(pixelIndex = seq_along(pg), pixelGroup = pg),
+            on = "pixelGroup", allow.cartesian = TRUE]
+  out[, pixelGroup := NULL]
+  data.table::setorderv(out, c("pixelIndex", "speciesCode", "age"), na.last = TRUE)[]
+}
