@@ -38,6 +38,38 @@ event that drops them (`planned_<current year>.csv`), not to the file of the
 year they were planned for. The warning names their `source` values (a missing
 `source` shows as `<NA>`).
 
+## Fire (optional)
+
+With `fireApplyPriority` set (default `NA`: no fire event), the module also
+runs a yearly `applyFire` event at that priority, for a fire module (for
+example scfm or fireSense) that writes `rstCurrentBurn` in its burn event:
+
+1. Every cell with `rstCurrentBurn > 0` is recorded with
+   `disturbanceTable::recordBurn()`: one applied row per cohort on the cell,
+   `type` `"wildfire"`, `severity` 1, `removedB` the cohort's biomass,
+   `source` = `fireSource`. A burned cell without cohorts gives one row with
+   `removedB` 0. scfm's map (1 burned, 0 unburned, `NA` not flammable) and
+   fireSense's (1 burned, `NA` elsewhere, all `NA` in a year without fire)
+   both work; a `NULL` map is a year without fire.
+2. Every cohort on those cells is removed in the same event, by
+   `disturbanceTable::applyDisturbanceEvents()` with one whole-pixel row per
+   cell (severity 1), the same code as for planned rows (with `minB` and
+   `regroup`). The cells get pixel group 0. Regeneration after the fire is
+   left to another module (for example `regenerate_LandR`'s post-fire event).
+3. The rows are appended to the year's `appliedDisturbances` (after the apply
+   event's rows), so modules that read it (stand inventory, planners) see the
+   fire, and written to `appliedFire_<year>.csv` (and with
+   `checkMassBalance`, `massBalanceFire_<year>.csv`, same columns as
+   `massBalance_<year>.csv`). `planned_` and `applied_<year>.csv` hold the
+   planned rows only, as without fire.
+
+Set `fireApplyPriority` just after the fire module's burn event (scfm burns at
+7.5, after `Biomass_core` growth; fireSense at 5.13, before growth). It must be
+above `applyPriority`, since the apply event replaces `appliedDisturbances`.
+If the burned cells are exactly those of the previous fire event, the map was
+likely not renewed (the burn event did not run before the fire event), and the
+module stops rather than burn last year's cells again.
+
 ## The shared table
 
 `disturbanceTable` is one `data.table` with the columns of
@@ -106,6 +138,8 @@ cohorts a second time.
 | `regroup` | logical | `TRUE` | Merge pixel groups with identical cohorts after a year in which a pixel changed. |
 | `writePath` | character | `NA` | A single folder for the yearly CSV files; `NA` is `file.path(outputPath(sim), "disturbanceTable")`. |
 | `checkMassBalance` | logical | `FALSE` | Also write `massBalance_<year>.csv`. |
+| `fireApplyPriority` | numeric | `NA` | `NA`: no fire event. A number: priority of the yearly fire event (see "Fire"). |
+| `fireSource` | character | `"fire"` | `source` of the fire rows. |
 | `.useCache` | logical | `FALSE` | Not used by the events. |
 
 ## Inputs and outputs
@@ -115,7 +149,8 @@ cohorts a second time.
 | `cohortData` | data.table | yes | yes | LandR cohorts (`pixelGroup`, `ecoregionGroup`, `speciesCode`, `age`, `B`, ...). |
 | `pixelGroupMap` | SpatRaster | yes | yes | Pixel groups. |
 | `disturbanceTable` | data.table | yes (default: empty) | yes | Planned rows (stage `"planned"` only); applied years removed. |
-| `appliedDisturbances` | data.table | | yes | This year's applied rows. |
+| `rstCurrentBurn` | SpatRaster | optional (fire event only) | | This year's burn map; values > 0 burned. |
+| `appliedDisturbances` | data.table | | yes | This year's applied rows (with the fire event, its wildfire rows appended). |
 
 ## Tests
 
